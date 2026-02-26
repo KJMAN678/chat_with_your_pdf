@@ -1,0 +1,8 @@
+[env]
+_.file = '.env'
+
+[tasks.app_gradio]
+run = """
+uv pip sync requirements.txt
+uv run app_gradio.py
+"""

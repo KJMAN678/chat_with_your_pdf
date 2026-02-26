@@ -11,3 +11,5 @@ $ uv run python -m venv .venv
 $ source .venv/bin/activate
 $ uv pip sync requirements.txt
 $ uv run app_gradio.py
+
+$ mise run app_gradio
