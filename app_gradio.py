@@ -1,10 +1,17 @@
-import gradio as gr
+import logging
 import os
+
+import gradio as gr
+from langchain_classic.chains import ConversationalRetrievalChain
 from langchain_community.document_loaders import PyPDFLoader, UnstructuredPDFLoader
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.vectorstores import Chroma
-from langchain_classic.chains import ConversationalRetrievalChain
 from langchain_openai import ChatOpenAI
+
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
+)
+logger = logging.getLogger(__name__)
 
 
 def process_pdf(file_path):
@@ -12,14 +19,33 @@ def process_pdf(file_path):
         try:
             loader = PyPDFLoader(file_path)
             documents = loader.load()
-        except:
+        except Exception:
             loader = UnstructuredPDFLoader(file_path, strategy="ocr_only")
             documents = loader.load()
 
         embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-        return Chroma.from_documents(documents, embeddings)
+        vs = Chroma.from_documents(documents, embeddings)
+
+        # ── A) PDFロード直後 ──
+        total_chars = sum(len(d.page_content) for d in documents)
+        logger.info(
+            "[A] PDF loaded: pages=%d, total_chars=%d", len(documents), total_chars
+        )
+        if documents:
+            logger.info("[A] First 200 chars: %s", documents[0].page_content[:200])
+
+        # ── B) チャンク後 ──
+        stored = vs._collection.count()
+        lengths = [len(d.page_content) for d in documents]
+        empty_count = sum(1 for length in lengths if length == 0)
+        avg_len = sum(lengths) / len(lengths) if lengths else 0
+        logger.info(
+            "[B] Chunks stored=%d, avg_len=%.0f, empty=%d", stored, avg_len, empty_count
+        )
+
+        return vs
     except Exception as e:
-        raise gr.Error(f"Error processing PDF: {str(e)}")
+        raise gr.Error(f"Error processing PDF: {str(e)}") from e
 
 
 def setup_conversation_chain(vector_store):
@@ -41,7 +67,7 @@ def setup_conversation_chain(vector_store):
             vector_store.as_retriever(search_kwargs={"k": 3}),
         )
     except Exception as e:
-        raise gr.Error(f"Error initializing chat: {str(e)}")
+        raise gr.Error(f"Error initializing chat: {str(e)}") from e
 
 
 def upload_file(file, chat_history):
@@ -88,7 +114,7 @@ def respond(query, chat_history, conversation_chain):
 
     try:
         # chat_history を LangChain の HumanMessage/AIMessage に変換
-        from langchain_core.messages import HumanMessage, AIMessage
+        from langchain_core.messages import AIMessage, HumanMessage
 
         lc_history = []
         for msg in normalize_history(chat_history):
@@ -102,13 +128,26 @@ def respond(query, chat_history, conversation_chain):
         )
         answer = result["answer"]
 
+        # ── C) 質問ごとの retriever ヒット ──
+        retriever = conversation_chain.retriever
+        docs = retriever.invoke(query)
+        logger.info("[C] Query: %s", query[:80])
+        logger.info("[C] Retrieved docs=%d", len(docs))
+        for i, d in enumerate(docs):
+            logger.info(
+                "[C]  doc[%d] len=%d preview=%.120s",
+                i,
+                len(d.page_content),
+                d.page_content[:120],
+            )
+
         chat_history = normalize_history(chat_history)
         chat_history.append({"role": "user", "content": query})
         chat_history.append({"role": "assistant", "content": answer})
 
         return "", chat_history
     except Exception as e:
-        raise gr.Error(f"Error processing query: {str(e)}")
+        raise gr.Error(f"Error processing query: {str(e)}") from e
 
 
 with gr.Blocks(title="PDF Chatbot", theme=gr.themes.Soft()) as app:

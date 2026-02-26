@@ -1,8 +1,25 @@
 [env]
 _.file = '.env'
 
+[tasks.make_env]
+run = """
+touch .env
+cp .env.example .env
+"""
+
 [tasks.app_gradio]
 run = """
-uv pip sync requirements.txt
+uv sync --dev
 uv run app_gradio.py
+"""
+
+[tasks.lint]
+run = """
+uv run ruff check .
+"""
+
+[tasks.fix]
+run = """
+uv run ruff check . --fix
+uv run ruff format .
 """
