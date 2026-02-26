@@ -2,11 +2,6 @@
 - [こちら](https://github.com/piesauce/llm-playbooks/tree/main/exercises/chapter_1/chat_with_your_pdf)を動くようにした
 
 ```sh
-# 仮想環境作成
-$ uv python pin 3.12
-$ uv run python -m venv .venv
-$ source .venv/bin/activate
-
 # 環境変数ファイルを作成してコピー
 $ mise run make_env
 - .env ファイルの OPEN_AI_API_KEY="sk-hogehoge" を更新
