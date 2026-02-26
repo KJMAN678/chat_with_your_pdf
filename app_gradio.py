@@ -4,7 +4,6 @@ from langchain_community.document_loaders import PyPDFLoader, UnstructuredPDFLoa
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.vectorstores import Chroma
 from langchain_classic.chains import ConversationalRetrievalChain
-from langchain_classic.memory import ConversationBufferMemory
 from langchain_openai import ChatOpenAI
 
 
@@ -37,13 +36,9 @@ def setup_conversation_chain(vector_store):
         # LangChain/OpenAI 実装が参照する名前に寄せる（互換性のため OPENAI_API_KEY にも入れる）
         os.environ["OPENAI_API_KEY"] = api_key
 
-        memory = ConversationBufferMemory(
-            memory_key="chat_history", return_messages=True
-        )
         return ConversationalRetrievalChain.from_llm(
             ChatOpenAI(temperature=0.1),
             vector_store.as_retriever(search_kwargs={"k": 3}),
-            memory=memory,
         )
     except Exception as e:
         raise gr.Error(f"Error initializing chat: {str(e)}")
@@ -55,9 +50,36 @@ def upload_file(file, chat_history):
 
     vector_store = process_pdf(file.name)
     conversation_chain = setup_conversation_chain(vector_store)
-    return conversation_chain, [
-        ("System", "PDF processed successfully! Ask me anything about the document.")
+    msgs = [
+        {
+            "role": "assistant",
+            "content": "PDF processed successfully! Ask me anything about the document.",
+        }
     ]
+    return conversation_chain, msgs, msgs
+
+
+def normalize_history(chat_history):
+    if not chat_history:
+        return []
+
+    # すでに messages 形式
+    if isinstance(chat_history[0], dict):
+        return chat_history
+
+    # 旧 tuple 形式: [(user, bot), ...]
+    msgs = []
+    for item in chat_history:
+        if isinstance(item, tuple) and len(item) == 2:
+            u, a = item
+            if u is not None:
+                msgs.append({"role": "user", "content": str(u)})
+            if a is not None:
+                msgs.append({"role": "assistant", "content": str(a)})
+        else:
+            # 想定外が混じっても落とさない
+            msgs.append({"role": "assistant", "content": str(item)})
+    return msgs
 
 
 def respond(query, chat_history, conversation_chain):
@@ -65,8 +87,25 @@ def respond(query, chat_history, conversation_chain):
         raise gr.Error("Please upload a PDF first")
 
     try:
-        result = conversation_chain({"question": query})
-        chat_history.append((query, result["answer"]))
+        # chat_history を LangChain の HumanMessage/AIMessage に変換
+        from langchain_core.messages import HumanMessage, AIMessage
+
+        lc_history = []
+        for msg in normalize_history(chat_history):
+            if msg["role"] == "user":
+                lc_history.append(HumanMessage(content=msg["content"]))
+            else:
+                lc_history.append(AIMessage(content=msg["content"]))
+
+        result = conversation_chain.invoke(
+            {"question": query, "chat_history": lc_history}
+        )
+        answer = result["answer"]
+
+        chat_history = normalize_history(chat_history)
+        chat_history.append({"role": "user", "content": query})
+        chat_history.append({"role": "assistant", "content": answer})
+
         return "", chat_history
     except Exception as e:
         raise gr.Error(f"Error processing query: {str(e)}")
@@ -84,11 +123,22 @@ with gr.Blocks(title="PDF Chatbot", theme=gr.themes.Soft()) as app:
             )
 
     chatbot = gr.Chatbot(label="Conversation", height=500)
+    chat_state = gr.State([])  # messages形式の履歴
     query = gr.Textbox(label="Your Question", placeholder="Type your question here...")
     clear_btn = gr.ClearButton([query, chatbot])
 
-    upload_btn.upload(upload_file, [upload_btn, chatbot], [conversation_chain, chatbot])
-    query.submit(respond, [query, chatbot, conversation_chain], [query, chatbot])
+    upload_btn.upload(
+        upload_file, [upload_btn, chatbot], [conversation_chain, chatbot, chat_state]
+    )
+    query.submit(
+        respond,
+        inputs=[query, chat_state, conversation_chain],
+        outputs=[query, chat_state],
+    ).then(
+        lambda h: h,
+        inputs=chat_state,
+        outputs=chatbot,
+    )
 
 if __name__ == "__main__":
     app.launch(share=True)
